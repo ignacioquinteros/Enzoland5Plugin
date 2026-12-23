@@ -654,6 +654,23 @@ public class NpcManager implements Listener {
                 return true;
             }
 
+            if (args[0].equalsIgnoreCase("anim")) {
+                List<String> poses = List.of("stand", "walk", "sit", "sit_trone", "spawn");
+                if (args.length != 3 || !poses.contains(args[2].toLowerCase(Locale.ROOT))) {
+                    sender.sendMessage(Component.text("Uso: /npc anim <id> <" + String.join("|", poses) + ">", NamedTextColor.RED));
+                    return true;
+                }
+                Npc npc = npcs.get(args[1]);
+                Mannequin live = npc == null ? null : liveEntity(npc);
+                if (live == null) {
+                    sender.sendMessage(Component.text("Ese NPC no existe o no esta cargado: " + args[1], NamedTextColor.RED));
+                    return true;
+                }
+                plugin.broadcastNpcAnimation(live.getUniqueId(), "rey:" + args[2].toLowerCase(Locale.ROOT));
+                sender.sendMessage(Component.text("Animacion enviada a " + npc.id, NamedTextColor.GREEN));
+                return true;
+            }
+
             if (args[0].equalsIgnoreCase("move")) {
                 if (args.length != 2) {
                     sender.sendMessage(Component.text("Uso: /npc move <id>", NamedTextColor.RED));

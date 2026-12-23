@@ -76,6 +76,8 @@ public class Enzoland5Plugin extends JavaPlugin implements PluginMessageListener
 
     private CinematicManager cinematics;
 
+    private RouteManager routes;
+
     @Override
     public void onEnable() {
         getServer().getMessenger().registerIncomingPluginChannel(this, "enzoland5:test", this);
@@ -103,11 +105,18 @@ public class Enzoland5Plugin extends JavaPlugin implements PluginMessageListener
         dialogues.register();
         cinematics = new CinematicManager(this);
         cinematics.register();
+        routes = new RouteManager(this);
+        routes.register();
         if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             new EnzoPlaceholders(this).register();
             getLogger().info("Placeholders de Enzoland registrados.");
         }
         getLogger().info("Canales de red y eventos registrados.");
+    }
+
+    @Override
+    public void onDisable() {
+        if (routes != null) routes.shutdown();
     }
 
     public BestiaryManager getBestiary() {   // <-- agregalo acá
