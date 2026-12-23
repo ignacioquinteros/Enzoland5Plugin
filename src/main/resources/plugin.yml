@@ -1,0 +1,7 @@
+name: Enzoland5Plugin
+version: '${version}'
+
+main: org.enzoland5.enzoland5Plugin.Enzoland5Plugin
+api-version: '1.21.11'
+load: POSTWORLD
+softdepend: [PlaceholderAPI]
