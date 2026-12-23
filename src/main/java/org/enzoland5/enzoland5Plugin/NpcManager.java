@@ -655,6 +655,18 @@ public class NpcManager implements Listener {
             }
 
             if (args[0].equalsIgnoreCase("anim")) {
+                if (args.length == 3 && (args[2].equalsIgnoreCase("blacksmith") || args[2].equalsIgnoreCase("parar"))) {
+                    Npc worker = npcs.get(args[1]);
+                    Mannequin body = worker == null ? null : liveEntity(worker);
+                    if (body == null) {
+                        sender.sendMessage(Component.text("Ese NPC no existe o no esta cargado", NamedTextColor.RED));
+                    } else if (args[2].equalsIgnoreCase("parar")) {
+                        plugin.getNpcWork().stop(worker.id, body);
+                    } else {
+                        plugin.getNpcWork().start(worker.id, body, "blacksmith");
+                    }
+                    return true;
+                }
                 List<String> poses = List.of("stand", "walk", "sit", "sit_trone", "spawn");
                 if (args.length != 3 || !poses.contains(args[2].toLowerCase(Locale.ROOT))) {
                     sender.sendMessage(Component.text("Uso: /npc anim <id> <" + String.join("|", poses) + ">", NamedTextColor.RED));

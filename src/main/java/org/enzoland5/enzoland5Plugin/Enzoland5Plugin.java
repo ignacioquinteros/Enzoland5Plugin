@@ -36,6 +36,10 @@ public class Enzoland5Plugin extends JavaPlugin implements PluginMessageListener
 
     private RouteManager routes;
 
+    private NpcWork npcWork;
+
+    NpcWork getNpcWork() { return npcWork; }
+
     @Override
     public void onEnable() {
         getServer().getMessenger().registerIncomingPluginChannel(this, "enzoland5:test", this);
@@ -66,6 +70,9 @@ public class Enzoland5Plugin extends JavaPlugin implements PluginMessageListener
         cinematics.register();
         routes = new RouteManager(this);
         routes.register();
+        new RangedSkills(this).register();
+        npcWork = new NpcWork(this);
+        npcWork.register();
         if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             new EnzoPlaceholders(this).register();
             getLogger().info("Placeholders de Enzoland registrados.");
