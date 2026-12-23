@@ -97,7 +97,7 @@ public class RouteManager {
         if (!ground || !p.getWorld().getName().equals(route.world)) return;
         Location loc = p.getLocation();
         if (!route.points.isEmpty()
-                && route.points.get(route.points.size() - 1).distanceSquared(flat(loc)) < 0.25) return;
+                && distanceSquared(route.points.get(route.points.size() - 1), loc) < 0.25) return;
         route.points.add(flat(loc));
     }
 
@@ -134,7 +134,7 @@ public class RouteManager {
                 finish(npcId, handle.get(), walk.position);
                 return false;
             }
-            boolean closed = route.points.get(0).distanceSquared(route.points.get(route.points.size() - 1)) < 4;
+            boolean closed = distanceSquared(route.points.get(0), route.points.get(route.points.size() - 1)) < 4;
             if (closed) {
                 walk.next = 0;                      // circuito cerrado: sigue dando vueltas
             } else {
@@ -200,6 +200,12 @@ public class RouteManager {
             if (Arrays.equals(e.getValue(), old) && name.equals(ticketWorld.get(e.getKey()))) return;
         }
         world.removePluginChunkTicket((int) old[0], (int) old[1], plugin);
+    }
+
+    /** Location.distanceSquared falla con puntos sin mundo, por eso se calcula aca. */
+    private static double distanceSquared(Location a, Location b) {
+        double dx = a.getX() - b.getX(), dy = a.getY() - b.getY(), dz = a.getZ() - b.getZ();
+        return dx * dx + dy * dy + dz * dz;
     }
 
     private static Location flat(Location l) {
@@ -290,7 +296,7 @@ public class RouteManager {
             if (sub.equals("parar") && sender instanceof Player p) {
                 Route route = recording.get(p.getUniqueId());
                 if (route == null) return error(sender, "No estas grabando.");
-                if (route.points.size() < 2) return error(sender, "Camina un poco mas antes de parar.");
+                if (route.points.size() < 2) return error(sender, "No se grabo ningun recorrido: camina por el suelo, o usa /ruta cancelar.");
                 String name = recordingName.remove(p.getUniqueId());
                 recording.remove(p.getUniqueId());
                 routes.put(name, route);
