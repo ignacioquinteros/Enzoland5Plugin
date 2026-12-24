@@ -49,9 +49,9 @@ public final class WeaponItems {
         return item;
     }
 
-    /** Un palo "consumible" que tarda una hora: se mantiene cuanto se quiera y no necesita flechas. */
+    /** Un item "consumible" que tarda una hora (no usa el palo: es la herramienta de Litematica): se mantiene cuanto se quiera y no necesita flechas. */
     private static ItemStack holdable(String title, String model) {
-        ItemStack item = item(Material.STICK, title, model, NamedTextColor.GREEN);
+        ItemStack item = item(Material.PHANTOM_MEMBRANE, title, model, NamedTextColor.GREEN);
         ItemMeta meta = item.getItemMeta();
         meta.setMaxStackSize(1);
         item.setItemMeta(meta);
