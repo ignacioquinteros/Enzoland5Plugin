@@ -1,27 +1,25 @@
 package org.enzoland5.enzoland5Plugin;
 
-import io.papermc.paper.event.entity.EntityLoadCrossbowEvent;
 import io.papermc.paper.event.player.PlayerStopUsingItemEvent;
 import org.bukkit.Bukkit;
-import org.bukkit.Material;
+import org.bukkit.NamespacedKey;
 import org.bukkit.Sound;
-import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.AbstractArrow;
 import org.bukkit.entity.Arrow;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
-import org.bukkit.event.entity.EntityShootBowEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
-import org.bukkit.event.player.PlayerRespawnEvent;
 import org.bukkit.inventory.ItemStack;
+import org.bukkit.inventory.meta.ItemMeta;
+import org.bukkit.util.Vector;
 
 /** Habilidad basica de arco y ballesta: mantener click derecho, soltar, y cooldown. */
 public class RangedSkills implements Listener {
 
     private static final int COOLDOWN_TICKS = 100;        // 5 segundos
-    private static final float MIN_BOW_FORCE = 0.35f;     // un toque rapido no dispara ni gasta cooldown
-    private static final int CROSSBOW_CHARGE_TICKS = 20;  // igual que en el cliente (RangedAim)
+    private static final int BOW_CHARGE_TICKS = 7;        // mismos valores que RangedAim en el mod
+    private static final int CROSSBOW_CHARGE_TICKS = 20;
+    private static final int ARROW_LIFETIME_TICKS = 60;   // sin gravedad volaria para siempre
 
     private final Enzoland5Plugin plugin;
 
@@ -31,62 +29,29 @@ public class RangedSkills implements Listener {
 
     public void register() {
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
-        Bukkit.getOnlinePlayers().forEach(this::ensureAmmoLater);
-    }
-
-    @EventHandler
-    public void onJoin(PlayerJoinEvent event) {
-        ensureAmmoLater(event.getPlayer());
-    }
-
-    @EventHandler
-    public void onRespawn(PlayerRespawnEvent event) {
-        ensureAmmoLater(event.getPlayer());
-    }
-
-    /** Sin una flecha en el inventario el arco no se puede tensar; con Infinidad nunca se gasta. */
-    private void ensureAmmoLater(Player player) {
-        Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            if (!player.isOnline()) return;
-            for (ItemStack item : player.getInventory().getContents()) {
-                if (item != null && item.getType() == Material.BOW) {
-                    item.addUnsafeEnchantment(Enchantment.INFINITY, 1);
-                }
-            }
-            if (!player.getInventory().contains(Material.ARROW)) {
-                player.getInventory().setItem(35, new ItemStack(Material.ARROW));
-            }
-        }, 20L);
-    }
-
-    @EventHandler(ignoreCancelled = true)
-    public void onShootBow(EntityShootBowEvent event) {
-        if (!(event.getEntity() instanceof Player player)) return;
-        if (event.getBow() == null || event.getBow().getType() != Material.BOW) return;
-        if (event.getForce() < MIN_BOW_FORCE) {
-            event.setCancelled(true);
-            return;
-        }
-        if (event.getProjectile() instanceof AbstractArrow arrow) {
-            arrow.setPickupStatus(AbstractArrow.PickupStatus.DISALLOWED);
-        }
-        player.setCooldown(Material.BOW, COOLDOWN_TICKS);
-    }
-
-    /** La ballesta vanilla "carga" y dispara con otro click: aca no queremos eso. */
-    @EventHandler
-    public void onLoadCrossbow(EntityLoadCrossbowEvent event) {
-        if (event.getEntity() instanceof Player) event.setCancelled(true);
+        WeaponItems.registerCommand(plugin);
     }
 
     @EventHandler
     public void onStopUsing(PlayerStopUsingItemEvent event) {
+        ItemStack item = event.getItem();
+        ItemMeta meta = item.getItemMeta();
+        if (meta == null || !meta.hasItemModel()) return;
+        NamespacedKey model = meta.getItemModel();
+        boolean crossbow = model.getKey().equals("ballesta_runica");
+        if (!crossbow && !model.getKey().equals("arco_runico")) return;
+        if (event.getTicksHeldFor() < (crossbow ? CROSSBOW_CHARGE_TICKS : BOW_CHARGE_TICKS)) return;
+
         Player player = event.getPlayer();
-        if (event.getItem().getType() != Material.CROSSBOW) return;
-        if (event.getTicksHeldFor() < CROSSBOW_CHARGE_TICKS) return;
-        Arrow arrow = player.launchProjectile(Arrow.class, player.getEyeLocation().getDirection().multiply(3.15));
+        Vector velocity = player.getEyeLocation().getDirection().multiply(crossbow ? 3.5 : 3.0);
+        Arrow arrow = player.launchProjectile(Arrow.class, velocity);
+        arrow.setVelocity(velocity); // sin dispersion
+        arrow.setGravity(false);     // vuela recta, hacia donde marca la mira
         arrow.setPickupStatus(AbstractArrow.PickupStatus.DISALLOWED);
-        player.getWorld().playSound(player.getLocation(), Sound.ITEM_CROSSBOW_SHOOT, 1f, 1f);
-        player.setCooldown(Material.CROSSBOW, COOLDOWN_TICKS);
+        Bukkit.getScheduler().runTaskLater(plugin, arrow::remove, ARROW_LIFETIME_TICKS);
+
+        player.getWorld().playSound(player.getLocation(),
+                crossbow ? Sound.ITEM_CROSSBOW_SHOOT : Sound.ENTITY_ARROW_SHOOT, 1f, 1f);
+        player.setCooldown(item, COOLDOWN_TICKS);
     }
 }
