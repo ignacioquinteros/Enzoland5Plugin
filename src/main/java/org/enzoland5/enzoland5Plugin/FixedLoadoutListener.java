@@ -1,5 +1,8 @@
 package org.enzoland5.enzoland5Plugin;
 
+import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
 import org.bukkit.NamespacedKey;
@@ -43,6 +46,17 @@ public class FixedLoadoutListener implements Listener {
 
     // --- Construcción de ítems ---
 
+    /** Nombre y modelo propios; por debajo sigue siendo el item vanilla. */
+    private ItemStack buildCustomItem(Material material, String tag, String name, String model, NamedTextColor color) {
+        ItemStack item = buildFixedItem(material, tag);
+        ItemMeta meta = item.getItemMeta();
+        meta.itemName(Component.text(name, color).decoration(TextDecoration.ITALIC, false));
+        meta.setItemModel(new NamespacedKey("enzoland-5-mod", model));
+        meta.setEnchantmentGlintOverride(false); // el arco tiene Infinidad y no queremos el brillo
+        item.setItemMeta(meta);
+        return item;
+    }
+
     private ItemStack buildFixedItem(Material material, String tag) {
         ItemStack item = new ItemStack(material);
         ItemMeta meta = item.getItemMeta();
@@ -73,10 +87,14 @@ public class FixedLoadoutListener implements Listener {
     public void giveFixedLoadout(Player player) {
         // Placeholder de testeo (espada y hacha de hierro); más adelante
         // el material va a cambiar según el arma equipada/mejorada.
-        player.getInventory().setItem(0, buildFixedItem(Material.IRON_SWORD, "sword"));
-        player.getInventory().setItem(1, buildFixedItem(Material.IRON_AXE, "axe"));
-        player.getInventory().setItem(2, buildFixedItem(Material.BOW, "bow"));
-        player.getInventory().setItemInOffHand(buildFixedItem(Material.SHIELD, "shield"));
+        player.getInventory().setItem(0, buildCustomItem(Material.IRON_SWORD, "sword",
+                "Espada de Hierro de EnzoLand", "espada_enzoland", NamedTextColor.WHITE));
+        player.getInventory().setItem(1, buildCustomItem(Material.IRON_AXE, "axe",
+                "Hacha de Hierro de EnzoLand", "hacha_enzoland", NamedTextColor.WHITE));
+        player.getInventory().setItem(2, buildCustomItem(Material.BOW, "bow",
+                "Arco rúnico de Hierro", "arco_runico", NamedTextColor.GREEN));
+        player.getInventory().setItemInOffHand(buildCustomItem(Material.SHIELD, "shield",
+                "Escudo Mágico del Rey", "escudo_rey", NamedTextColor.GOLD));
     }
 
     private static final double CAMERA_DISTANCE_VALUE = 2.5; // vanilla default es 4.0
