@@ -1,5 +1,10 @@
 package org.enzoland5.enzoland5Plugin;
 
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.NamespacedKey;
+import org.bukkit.attribute.Attribute;
+import org.bukkit.attribute.AttributeInstance;
+import org.bukkit.attribute.AttributeModifier;
 import org.bukkit.Bukkit;
 import org.bukkit.Sound;
 import org.bukkit.entity.Entity;
@@ -33,10 +38,17 @@ public class CombatManager implements Listener {
     private static final int STAGGER_DURATION_TICKS = 20;
 
     // --- Combo de ataque (valores placeholder, pendiente de calibrar) ---
-    private static final Map<String, Double> ATTACK_DAMAGE = Map.of(
-            "attack_sword_1", 4.0, "attack_sword_2", 4.0, "attack_sword_3", 7.0,
-            "attack_axe_1", 5.0, "attack_axe_2", 5.0, "attack_axe_3", 9.0
+    private static final Map<String, Double> ATTACK_DAMAGE = Map.ofEntries(
+            Map.entry("attack_sword_1", 4.0), Map.entry("attack_sword_2", 4.0), Map.entry("attack_sword_3", 7.0),
+            Map.entry("attack_axe_1", 5.0), Map.entry("attack_axe_2", 5.0), Map.entry("attack_axe_3", 9.0),
+            Map.entry("attack_spear_1", 4.0), Map.entry("attack_spear_2", 4.0), Map.entry("attack_spear_3", 8.0),
+            Map.entry("attack_mace_1", 6.0), Map.entry("attack_mace_2", 6.0), Map.entry("attack_mace_3", 11.0)
     );
+
+    // Escudo en alto (mantener R): solo cubre de frente
+    private static final double SHIELD_DAMAGE_FACTOR = 0.3;  // pasa el 30% del dano
+    private static final double SHIELD_SPEED_PENALTY = -0.35;
+    private final java.util.Set<UUID> shielding = new java.util.HashSet<>();
     private static final long ATTACK_MIN_INTERVAL_MS = 300; // resguardo anti-spam básico
     // Un poco mas que el ATTACK_RANGE del cliente (4.0), para tolerar
     // latencia entre el click y que este mensaje llegue al servidor.
@@ -66,6 +78,10 @@ public class CombatManager implements Listener {
 
     /** Acciones de combate que manda el cliente. */
     public void handleAction(Player player, String action, String targetUuid) {
+        if (action.equals("shield_down")) { // se procesa siempre, aunque este en el aire o en un dialogo
+            lowerShield(player);
+            return;
+        }
         DialogueManager dialogues = plugin.getDialogues();
         CinematicManager cinematics = plugin.getCinematics();
         if ((dialogues != null && dialogues.isInDialogue(player))
@@ -88,6 +104,7 @@ public class CombatManager implements Listener {
                 return;
             }
 
+            lowerShield(player);
             lastDashTimestamp.put(playerId, now);
             applyDash(player, action.equals("dash_left") ? 1 : -1);
             plugin.broadcastActionToOthers(player, action);
@@ -109,8 +126,14 @@ public class CombatManager implements Listener {
             applyParry(player);
             plugin.broadcastActionToOthers(player, action);
 
+        } else if (action.equals("shield_up")) {
+            if (!player.isSneaking() && shielding.add(player.getUniqueId())) {
+                shieldSpeed(player, true);
+                plugin.broadcastActionToOthers(player, action);
+            }
+
         } else if (action.startsWith("attack_")) {
-            if (player.isSneaking()) {
+            if (player.isSneaking() || shielding.contains(player.getUniqueId())) {
                 return;
             }
             handleAttack(player, action, targetUuid);
@@ -256,6 +279,16 @@ public class CombatManager implements Listener {
             }
         }
 
+        if (event.getEntity() instanceof Player defender && shielding.contains(defender.getUniqueId())) {
+            Vector toAttacker = event.getDamager().getLocation().toVector()
+                    .subtract(defender.getLocation().toVector()).setY(0);
+            Vector facing = defender.getLocation().getDirection().setY(0);
+            if (toAttacker.dot(facing) > 0) {
+                event.setDamage(event.getDamage() * SHIELD_DAMAGE_FACTOR);
+                defender.getWorld().playSound(defender.getLocation(), Sound.ITEM_SHIELD_BLOCK, 1f, 1f);
+            }
+        }
+
         // El daño real del combo de ataque ahora se aplica directo en
         // applyDirectAttackDamage(), usando el raycast propio del cliente
         // en vez de la deteccion de golpe vanilla — cancelamos el golpe
@@ -263,6 +296,29 @@ public class CombatManager implements Listener {
         if (event.getDamager() instanceof Player && !suppressCancelForEntity.contains(event.getEntity().getUniqueId())) {
             event.setCancelled(true);
         }
+    }
+
+    private void lowerShield(Player player) {
+        if (!shielding.remove(player.getUniqueId())) return;
+        shieldSpeed(player, false);
+        plugin.broadcastActionToOthers(player, "shield_down");
+    }
+
+    /** Modificador transitorio: no se guarda, asi nadie queda lento si se desconecta. */
+    private void shieldSpeed(Player player, boolean slow) {
+        AttributeInstance speed = player.getAttribute(Attribute.MOVEMENT_SPEED);
+        if (speed == null) return;
+        NamespacedKey key = new NamespacedKey(plugin, "shield_slow");
+        speed.removeModifier(key);
+        if (slow) {
+            speed.addTransientModifier(new AttributeModifier(key, SHIELD_SPEED_PENALTY,
+                    AttributeModifier.Operation.MULTIPLY_SCALAR_1));
+        }
+    }
+
+    @EventHandler
+    public void onShieldQuit(PlayerQuitEvent event) {
+        lowerShield(event.getPlayer());
     }
 
     @EventHandler
