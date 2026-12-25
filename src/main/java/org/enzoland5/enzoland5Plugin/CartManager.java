@@ -2,6 +2,7 @@ package org.enzoland5.enzoland5Plugin;
 
 import io.papermc.paper.entity.TeleportFlag;
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
 import org.bukkit.FluidCollisionMode;
@@ -15,7 +16,9 @@ import org.bukkit.configuration.file.YamlConfiguration;
 import org.bukkit.entity.*;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
+import org.bukkit.event.block.Action;
 import org.bukkit.event.entity.EntityDamageEvent;
+import org.bukkit.event.player.PlayerInteractEvent;
 import org.bukkit.event.player.PlayerInteractAtEntityEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
 import org.bukkit.inventory.EquipmentSlot;
@@ -43,17 +46,21 @@ public class CartManager implements Listener {
 
     /** Posiciones en pixeles del modelo: x = derecha, z negativo = adelante. El asiento 0 es el conductor. */
     private enum Kind {
-        GRANDE("carreta_grande", -88, new double[][]{
+        GRANDE("carreta_grande", -88, new double[]{-40, -4, 30}, 2.8f, new double[][]{
                 {0, 23.6, -46},
                 {17, 21.6, -32}, {17, 21.6, -15}, {17, 21.6, 2}, {17, 21.6, 19}, {17, 21.6, 36},
                 {-17, 21.6, -23.5}, {-17, 21.6, -6.5}, {-17, 21.6, 10.5}, {-17, 21.6, 27.5}}),
-        CHICA("carreta_chica", -60, new double[][]{{0, 23.6, -18}, {14, 21.6, 3}, {-14, 21.6, 3}});
+        CHICA("carreta_chica", -60, new double[]{-14, 8}, 2.6f, new double[][]{{0, 23.6, -18}, {14, 21.6, 3}, {-14, 21.6, 3}});
 
         final String model;
         final double horseZ;
         final double[][] seats;
+        final double[] hitboxZ;   // donde van las cajas clickeables a lo largo de la carreta
+        final float hitboxWidth;
 
-        Kind(String model, double horseZ, double[][] seats) {
+        Kind(String model, double horseZ, double[] hitboxZ, float hitboxWidth, double[][] seats) {
+            this.hitboxZ = hitboxZ;
+            this.hitboxWidth = hitboxWidth;
             this.model = model;
             this.horseZ = horseZ;
             this.seats = seats;
@@ -66,6 +73,7 @@ public class CartManager implements Listener {
         double x, y, z;
         float yaw;
         double speed;
+        int team;              // 0 = no es la carreta de ningun equipo
         long movingSince, stoppedSince;
         ArmorStand body;
         final List<ArmorStand> seats = new ArrayList<>();
@@ -79,13 +87,27 @@ public class CartManager implements Listener {
     private final Map<String, Cart> carts = new LinkedHashMap<>();
     private int ticks;
 
+    /** Donde aparece la carreta de cada equipo y que boton la llama. */
+    private record Spot(Location spawn, Location button) {}
+
+    private record Request(UUID requester, int team, long expires) {}
+
+    private final TeamManager teams;
+    private final File spotsFile;
+    private final Map<Integer, Spot> spots = new HashMap<>();
+    private final Map<Integer, Request> requests = new HashMap<>();
+
     public CartManager(Enzoland5Plugin plugin) {
         this.plugin = plugin;
         this.key = new NamespacedKey(plugin, "carreta");
         this.file = new File(plugin.getDataFolder(), "carts.yml");
+        this.spotsFile = new File(plugin.getDataFolder(), "cartspots.yml");
+        this.teams = new TeamManager(plugin);
     }
 
     public void register() {
+        teams.register();
+        loadSpots();
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
         plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, CHANNEL);
         plugin.getServer().getCommandMap().register("enzoland5", new CartCommand());
@@ -199,7 +221,9 @@ public class CartManager implements Listener {
             float yaw = seatYaw(cart, i);
             move(cart.seats.get(i), at(cart, world, s[0], s[1] + SEAT_Y * 16, s[2], yaw));
             cart.seats.get(i).setBodyYaw(yaw);
-            move(cart.clicks.get(i), at(cart, world, s[0], s[1], s[2], yaw));
+        }
+        for (int i = 0; i < cart.clicks.size(); i++) {
+            move(cart.clicks.get(i), at(cart, world, 0, 0, cart.kind.hitboxZ[i], cart.yaw));
         }
         for (int i = 0; i < cart.horses.size(); i++) {
             Horse horse = cart.horses.get(i);
@@ -235,12 +259,13 @@ public class CartManager implements Listener {
         cart.body = marker(world, at(cart, world, 0, 0, 0, cart.yaw), false); // el mod dibuja la carreta aca
         for (int i = 0; i < cart.kind.seats.length; i++) {
             double[] s = cart.kind.seats[i];
-            Location loc = at(cart, world, s[0], s[1], s[2], seatYaw(cart, i));
-            cart.seats.add(marker(world, loc, true));
-            cart.clicks.add(world.spawn(loc, Interaction.class, in -> {
+            cart.seats.add(marker(world, at(cart, world, s[0], s[1], s[2], seatYaw(cart, i)), true));
+        }
+        for (double z : cart.kind.hitboxZ) {
+            cart.clicks.add(world.spawn(at(cart, world, 0, 0, z, cart.yaw), Interaction.class, in -> {
                 tag(in);
-                in.setInteractionWidth(0.7f);
-                in.setInteractionHeight(0.6f);
+                in.setInteractionWidth(cart.kind.hitboxWidth);
+                in.setInteractionHeight(1.35f);
             }));
         }
         Horse.Color[] colors = {Horse.Color.BROWN, Horse.Color.DARK_BROWN};
@@ -254,6 +279,10 @@ public class CartManager implements Listener {
                 h.setStyle(Horse.Style.NONE);
             }));
         }
+        // Un caballo con algo montado no come pasto (y asi las riendas no quedan flotando)
+        for (Horse horse : cart.horses) {
+            horse.addPassenger(marker(world, horse.getLocation(), true));
+        }
         place(cart, world);
     }
 
@@ -262,7 +291,10 @@ public class CartManager implements Listener {
         cart.body = null;
         cart.seats.forEach(Entity::remove);
         cart.clicks.forEach(Entity::remove);
-        cart.horses.forEach(Entity::remove);
+        cart.horses.forEach(h -> {
+            h.getPassengers().forEach(Entity::remove);
+            h.remove();
+        });
         cart.seats.clear();
         cart.clicks.clear();
         cart.horses.clear();
@@ -279,12 +311,17 @@ public class CartManager implements Listener {
         Player player = event.getPlayer();
         if (event.getHand() != EquipmentSlot.HAND || player.isInsideVehicle()) return;
         for (Cart cart : carts.values()) {
-            int seat = cart.clicks.indexOf(event.getRightClicked());
-            if (seat >= 0 && cart.seats.get(seat).getPassengers().isEmpty()) {
-                cart.seats.get(seat).addPassenger(player);
-                broadcast();
-                return;
+            if (!cart.clicks.contains(event.getRightClicked()) && !cart.horses.contains(event.getRightClicked())) continue;
+            // El primero libre: el 0 es el conductor
+            for (ArmorStand seat : cart.seats) {
+                if (seat.getPassengers().isEmpty()) {
+                    seat.addPassenger(player);
+                    broadcast();
+                    return;
+                }
             }
+            player.sendMessage(Component.text("La carreta esta llena.", NamedTextColor.RED));
+            return;
         }
     }
 
@@ -340,6 +377,7 @@ public class CartManager implements Listener {
             cart.y = data.getDouble(id + ".y");
             cart.z = data.getDouble(id + ".z");
             cart.yaw = (float) data.getDouble(id + ".yaw");
+            cart.team = data.getInt(id + ".equipo");
             carts.put(id, cart);
         }
     }
@@ -353,6 +391,7 @@ public class CartManager implements Listener {
             data.set(id + ".y", c.y);
             data.set(id + ".z", c.z);
             data.set(id + ".yaw", c.yaw);
+            data.set(id + ".equipo", c.team);
         });
         try {
             data.save(file);
@@ -361,17 +400,198 @@ public class CartManager implements Listener {
         }
     }
 
+    // ------------------------------------------------------------ carreta de cada equipo
+    private Cart teamCart(int team) {
+        return carts.values().stream().filter(c -> c.team == team).findFirst().orElse(null);
+    }
+
+    private List<Player> riders(Cart cart) {
+        List<Player> riders = new ArrayList<>();
+        for (ArmorStand seat : cart.seats) {
+            for (Entity e : seat.getPassengers()) if (e instanceof Player p) riders.add(p);
+        }
+        return riders;
+    }
+
+    /** Lo que hace el boton (o /carreta pedir). */
+    private void request(Player player) {
+        int team = teams.teamOf(player.getUniqueId());
+        Spot spot = spots.get(team);
+        if (team == 0) {
+            say(player, "No estas en ningun equipo.", NamedTextColor.RED);
+            return;
+        }
+        if (spot == null) {
+            say(player, "Tu equipo todavia no tiene un punto para la carreta.", NamedTextColor.RED);
+            return;
+        }
+        Cart cart = teamCart(team);
+        List<Player> riders = cart == null ? List.of() : riders(cart);
+        if (riders.contains(player)) {
+            say(player, "Ya estas en la carreta.", NamedTextColor.YELLOW);
+            return;
+        }
+        if (riders.isEmpty()) {
+            bring(team, spot);
+            say(player, "La carreta esta en su punto.", NamedTextColor.GREEN);
+            return;
+        }
+        Request pending = requests.get(team);
+        if (pending != null && pending.expires() > System.currentTimeMillis()) {
+            say(player, "Ya hay un pedido esperando respuesta.", NamedTextColor.YELLOW);
+            return;
+        }
+        requests.put(team, new Request(player.getUniqueId(), team, System.currentTimeMillis() + 30_000));
+        say(player, "Alguien de tu equipo esta utilizando la carreta, solicitando permiso...", NamedTextColor.YELLOW);
+
+        // Se les pregunta a los que van arriba y a los companeros que esten cerca
+        Set<Player> asked = new LinkedHashSet<>(riders);
+        for (Player other : Bukkit.getOnlinePlayers()) {
+            if (other != player && teams.teamOf(other.getUniqueId()) == team && near(other, cart, 10)) asked.add(other);
+        }
+        Component question = Component.text("Alguien de tu equipo esta solicitando la carreta, dar permiso? ", NamedTextColor.YELLOW)
+                .append(Component.text("[Aceptar]", NamedTextColor.GREEN).clickEvent(ClickEvent.runCommand("/carreta responder si")))
+                .append(Component.text("  "))
+                .append(Component.text("[Rechazar]", NamedTextColor.RED).clickEvent(ClickEvent.runCommand("/carreta responder no")));
+        asked.forEach(p -> p.sendMessage(question));
+    }
+
+    private boolean near(Player player, Cart cart, double distance) {
+        if (!player.getWorld().getName().equals(cart.world)) return false;
+        double dx = player.getLocation().getX() - cart.x, dz = player.getLocation().getZ() - cart.z;
+        return dx * dx + dz * dz <= distance * distance;
+    }
+
+    private void answer(Player player, boolean yes) {
+        int team = teams.teamOf(player.getUniqueId());
+        Request request = requests.get(team);
+        Cart cart = teamCart(team);
+        if (request == null || request.expires() < System.currentTimeMillis()) {
+            say(player, "Ese pedido ya no esta activo.", NamedTextColor.RED);
+            return;
+        }
+        if (request.requester().equals(player.getUniqueId())
+                || (cart != null && !riders(cart).contains(player) && !near(player, cart, 10))) {
+            say(player, "No podes responder ese pedido.", NamedTextColor.RED);
+            return;
+        }
+        requests.remove(team);
+        Player requester = Bukkit.getPlayer(request.requester());
+        say(player, yes ? "Diste permiso." : "Rechazaste el pedido.", NamedTextColor.GRAY);
+        if (yes && spots.containsKey(team)) bring(team, spots.get(team));
+        if (requester != null) {
+            say(requester, yes ? "Permiso concedido: la carreta esta en su punto." : "Tu equipo rechazo el pedido.",
+                    yes ? NamedTextColor.GREEN : NamedTextColor.RED);
+        }
+    }
+
+    /** Lleva (o crea) la carreta del equipo a su punto; los que iban arriba se bajan. */
+    private void bring(int team, Spot spot) {
+        Cart cart = teamCart(team);
+        if (cart == null) {
+            cart = new Cart();
+            cart.kind = Kind.CHICA;
+            cart.team = team;
+            carts.put("equipo_" + team, cart);
+        }
+        despawn(cart);
+        Location to = spot.spawn();
+        cart.world = to.getWorld().getName();
+        cart.x = to.getX();
+        cart.y = to.getY();
+        cart.z = to.getZ();
+        cart.yaw = to.getYaw();
+        cart.speed = 0;
+        if (to.isChunkLoaded()) spawn(cart, to.getWorld());
+        save();
+        broadcast();
+    }
+
+    @EventHandler
+    public void onButton(PlayerInteractEvent event) {
+        if (event.getAction() != Action.RIGHT_CLICK_BLOCK || event.getHand() != EquipmentSlot.HAND
+                || event.getClickedBlock() == null) return;
+        Location clicked = event.getClickedBlock().getLocation();
+        for (Map.Entry<Integer, Spot> e : spots.entrySet()) {
+            if (!e.getValue().button().equals(clicked)) continue;
+            if (teams.teamOf(event.getPlayer().getUniqueId()) != e.getKey()) {
+                say(event.getPlayer(), "Este boton es de otro equipo.", NamedTextColor.RED);
+            } else {
+                request(event.getPlayer());
+            }
+            return;
+        }
+    }
+
+    private void loadSpots() {
+        if (!spotsFile.exists()) return;
+        // Se lee un poco despues para que los mundos extra ya esten cargados
+        Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            YamlConfiguration data = YamlConfiguration.loadConfiguration(spotsFile);
+            for (String key : data.getKeys(false)) {
+                Location spawn = data.getLocation(key + ".punto");
+                Location button = data.getLocation(key + ".boton");
+                if (spawn != null && button != null) spots.put(Integer.parseInt(key), new Spot(spawn, button));
+            }
+        }, 90L);
+    }
+
+    private void saveSpots() {
+        YamlConfiguration data = new YamlConfiguration();
+        spots.forEach((team, spot) -> {
+            data.set(team + ".punto", spot.spawn());
+            data.set(team + ".boton", spot.button());
+        });
+        try {
+            data.save(spotsFile);
+        } catch (IOException e) {
+            plugin.getLogger().warning("No se pudo guardar cartspots.yml: " + e.getMessage());
+        }
+    }
+
+    private static void say(Player player, String text, NamedTextColor color) {
+        player.sendMessage(Component.text(text, color));
+    }
+
     private class CartCommand extends Command {
         CartCommand() {
             super("carreta");
-            setUsage("/carreta <grande|chica|quitar>");
-            setPermission(PERMISSION); // solo operadores
+            setUsage("/carreta <pedir|grande|chica|quitar|boton <1-4>>");
         }
 
         @Override
         public boolean execute(CommandSender sender, String label, String[] args) {
-            if (!testPermission(sender) || !(sender instanceof Player player)) return true;
-            String sub = args.length == 1 ? args[0].toLowerCase(Locale.ROOT) : "";
+            if (!(sender instanceof Player player)) return true;
+            String first = args.length > 0 ? args[0].toLowerCase(Locale.ROOT) : "";
+
+            // Para cualquier jugador
+            if (first.equals("pedir")) {
+                request(player);
+                return true;
+            }
+            if (first.equals("responder") && args.length == 2) {
+                answer(player, args[1].equalsIgnoreCase("si"));
+                return true;
+            }
+
+            // El resto, solo operadores
+            if (!player.hasPermission(PERMISSION) && !player.isOp()) {
+                say(player, "No tenes permiso.", NamedTextColor.RED);
+                return true;
+            }
+            if (first.equals("boton") && args.length == 2 && args[1].matches("[1-4]")) {
+                var block = player.getTargetBlockExact(5);
+                if (block == null || !block.getType().name().endsWith("_BUTTON")) {
+                    say(player, "Mira un boton mientras usas el comando.", NamedTextColor.RED);
+                    return true;
+                }
+                spots.put(Integer.parseInt(args[1]), new Spot(player.getLocation(), block.getLocation()));
+                saveSpots();
+                say(player, "Boton del equipo " + args[1] + " listo: la carreta aparecera donde estas parado.",
+                        NamedTextColor.GREEN);
+                return true;
+            }
+            String sub = args.length == 1 ? first : "";
             if (sub.equals("grande") || sub.equals("chica")) {
                 Cart cart = new Cart();
                 cart.kind = Kind.valueOf(sub.toUpperCase(Locale.ROOT));
@@ -413,7 +633,8 @@ public class CartManager implements Listener {
 
         @Override
         public List<String> tabComplete(CommandSender sender, String alias, String[] args) {
-            return args.length == 1 ? List.of("grande", "chica", "quitar") : List.of();
+            if (args.length == 1) return List.of("pedir", "grande", "chica", "quitar", "boton");
+            return args.length == 2 && args[0].equalsIgnoreCase("boton") ? List.of("1", "2", "3", "4") : List.of();
         }
     }
 }
