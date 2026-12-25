@@ -38,6 +38,8 @@ public class Enzoland5Plugin extends JavaPlugin implements PluginMessageListener
 
     private NpcWork npcWork;
 
+    private CartManager carts;
+
     NpcWork getNpcWork() { return npcWork; }
 
     @Override
@@ -73,6 +75,8 @@ public class Enzoland5Plugin extends JavaPlugin implements PluginMessageListener
         new RangedSkills(this).register();
         npcWork = new NpcWork(this);
         npcWork.register();
+        carts = new CartManager(this);
+        carts.register();
         if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             new EnzoPlaceholders(this).register();
             getLogger().info("Placeholders de Enzoland registrados.");
@@ -82,8 +86,10 @@ public class Enzoland5Plugin extends JavaPlugin implements PluginMessageListener
 
     @Override
     public void onDisable() {
-        if (routes != null) routes.shutdown();
+        if (routes != null) routes.shutdown(); if (carts != null) carts.shutdown();
     }
+
+
 
     public BestiaryManager getBestiary() {   // <-- agregalo acá
         return bestiary;
