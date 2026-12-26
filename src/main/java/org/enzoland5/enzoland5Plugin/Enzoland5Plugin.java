@@ -77,6 +77,7 @@ public class Enzoland5Plugin extends JavaPlugin implements PluginMessageListener
         npcWork.register();
         carts = new CartManager(this);
         carts.register();
+        new CanidManager(this, combat).register();
         if (getServer().getPluginManager().isPluginEnabled("PlaceholderAPI")) {
             new EnzoPlaceholders(this).register();
             getLogger().info("Placeholders de Enzoland registrados.");

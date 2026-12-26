@@ -43,6 +43,9 @@ public class RangedSkills implements Listener {
         if (event.getTicksHeldFor() < (crossbow ? CROSSBOW_CHARGE_TICKS : BOW_CHARGE_TICKS)) return;
 
         Player player = event.getPlayer();
+        @SuppressWarnings("deprecation")
+        boolean grounded = player.isOnGround();
+        if (player.isSwimming() || (player.isInWater() && !grounded)) return; // nadando no se dispara
         Vector velocity = player.getEyeLocation().getDirection().multiply(crossbow ? 3.5 : 3.0);
         Arrow arrow = player.launchProjectile(Arrow.class, velocity);
         arrow.setVelocity(velocity); // sin dispersion

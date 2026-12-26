@@ -249,6 +249,12 @@ public class CombatManager implements Listener {
         parryMovementLockUntilTick.put(playerId, currentTick + PARRY_MOVEMENT_LOCK_TICKS);
     }
 
+    /** Lo usan los enemigos para saber si su golpe fue bloqueado con parry. */
+    boolean isParrying(Player player) {
+        Long until = parryWindowUntilTick.get(player.getUniqueId());
+        return until != null && Bukkit.getCurrentTick() < until;
+    }
+
     @EventHandler
     public void onEntityDamage(EntityDamageEvent event) {
         if (!(event.getEntity() instanceof Player player)) {

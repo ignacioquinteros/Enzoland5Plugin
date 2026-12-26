@@ -1,4 +1,3 @@
-
 package org.enzoland5.enzoland5Plugin;
 
 import io.papermc.paper.entity.TeleportFlag;
@@ -91,6 +90,16 @@ public class CartManager implements Listener {
     private final Map<String, Cart> carts = new LinkedHashMap<>();
     private int ticks;
 
+    /** Zona sin carretas: rectangulo en el plano, a cualquier altura. */
+    private record Zone(String world, int minX, int minZ, int maxX, int maxZ) {
+        boolean contains(String w, double x, double z) {
+            return world.equals(w) && x >= minX && x < maxX + 1 && z >= minZ && z < maxZ + 1;
+        }
+    }
+
+    private final List<Zone> zones = new ArrayList<>();
+    private final Map<UUID, Location[]> corners = new HashMap<>();
+
     /** Donde aparece la carreta de cada equipo y que boton la llama. */
     private record Spot(Location spawn, Location button) {}
 
@@ -112,6 +121,7 @@ public class CartManager implements Listener {
     public void register() {
         teams.register();
         loadSpots();
+        loadZones();
         plugin.getServer().getPluginManager().registerEvents(this, plugin);
         plugin.getServer().getMessenger().registerOutgoingPluginChannel(plugin, CHANNEL);
         plugin.getServer().getCommandMap().register("enzoland5", new CartCommand());
@@ -137,7 +147,89 @@ public class CartManager implements Listener {
             }
             drive(cart, world);
         }
+        vanishInZones();
         if (ticks % 5 == 0) broadcast();
+    }
+
+    // ------------------------------------------------------------ zonas sin carretas
+    /** Se miran el centro y la punta de los caballos, para que no lleguen a meterse. */
+    private boolean forbidden(Cart cart) {
+        double rad = Math.toRadians(cart.yaw), front = -cart.kind.horseZ / 16.0 + 1.0;
+        double fx = cart.x - Math.sin(rad) * front, fz = cart.z + Math.cos(rad) * front;
+        return zones.stream().anyMatch(z -> z.contains(cart.world, cart.x, cart.z) || z.contains(cart.world, fx, fz));
+    }
+
+    private boolean forbidden(Location loc) {
+        return zones.stream().anyMatch(z -> z.contains(loc.getWorld().getName(), loc.getX(), loc.getZ()));
+    }
+
+    private void vanishInZones() {
+        if (zones.isEmpty()) return;
+        boolean removed = false;
+        for (Iterator<Cart> it = carts.values().iterator(); it.hasNext(); ) {
+            Cart cart = it.next();
+            World world = Bukkit.getWorld(cart.world);
+            if (world == null || cart.body == null || !forbidden(cart)) continue;
+            riders(cart).forEach(p -> say(p, "La magia del rey no permite carretas en esta zona.", NamedTextColor.YELLOW));
+            burst(cart, world);
+            world.playSound(at(cart, world, 0, 16, 0, 0), Sound.BLOCK_BEACON_DEACTIVATE, 1.2f, 1.6f);
+            despawn(cart);
+            it.remove();
+            removed = true;
+        }
+        if (removed) {
+            save();
+            broadcast();
+        }
+    }
+
+    private void loadZones() {
+        File file = new File(plugin.getDataFolder(), "cartzones.yml");
+        if (!file.exists()) return;
+        for (Map<?, ?> m : YamlConfiguration.loadConfiguration(file).getMapList("zonas")) {
+            zones.add(new Zone((String) m.get("mundo"), (Integer) m.get("minX"), (Integer) m.get("minZ"),
+                    (Integer) m.get("maxX"), (Integer) m.get("maxZ")));
+        }
+    }
+
+    private void saveZones() {
+        YamlConfiguration data = new YamlConfiguration();
+        data.set("zonas", zones.stream().map(z -> Map.of("mundo", z.world(), "minX", z.minX(), "minZ", z.minZ(),
+                "maxX", z.maxX(), "maxZ", z.maxZ())).toList());
+        try {
+            data.save(new File(plugin.getDataFolder(), "cartzones.yml"));
+        } catch (IOException e) {
+            plugin.getLogger().warning("No se pudo guardar cartzones.yml: " + e.getMessage());
+        }
+    }
+
+    /** /carreta pos <1|2> y /carreta zona <quitar|lista>. */
+    private void zoneCommand(Player player, String[] args) {
+        Location here = player.getLocation();
+        if (args[0].equalsIgnoreCase("pos") && args.length == 2 && args[1].matches("[12]")) {
+            Location[] pair = corners.computeIfAbsent(player.getUniqueId(), k -> new Location[2]);
+            pair[Integer.parseInt(args[1]) - 1] = here;
+            if (pair[0] == null || pair[1] == null || !pair[0].getWorld().equals(pair[1].getWorld())) {
+                say(player, "Posicion " + args[1] + " marcada. Falta la otra esquina.", NamedTextColor.GREEN);
+                return;
+            }
+            zones.add(new Zone(here.getWorld().getName(),
+                    Math.min(pair[0].getBlockX(), pair[1].getBlockX()), Math.min(pair[0].getBlockZ(), pair[1].getBlockZ()),
+                    Math.max(pair[0].getBlockX(), pair[1].getBlockX()), Math.max(pair[0].getBlockZ(), pair[1].getBlockZ())));
+            corners.remove(player.getUniqueId());
+            saveZones();
+            say(player, "Zona sin carretas creada.", NamedTextColor.GREEN);
+        } else if (args.length == 2 && args[1].equalsIgnoreCase("quitar")) {
+            boolean removed = zones.removeIf(z -> z.contains(here.getWorld().getName(), here.getX(), here.getZ()));
+            if (removed) saveZones();
+            say(player, removed ? "Zona quitada." : "No estas dentro de ninguna zona.", NamedTextColor.GREEN);
+        } else if (args.length == 2 && args[1].equalsIgnoreCase("lista")) {
+            say(player, zones.isEmpty() ? "No hay zonas." : "", NamedTextColor.YELLOW);
+            zones.forEach(z -> say(player, z.world() + ": " + z.minX() + "," + z.minZ() + " a " + z.maxX() + "," + z.maxZ(),
+                    NamedTextColor.YELLOW));
+        } else {
+            say(player, "Uso: /carreta pos <1|2> | zona <quitar|lista>", NamedTextColor.RED);
+        }
     }
 
     private Player driver(Cart cart) {
@@ -504,6 +596,12 @@ public class CartManager implements Listener {
 
     /** Lleva (o crea) la carreta del equipo; los que iban arriba se bajan. */
     private void bring(int team, Location to) {
+        if (forbidden(to)) {
+            for (Player p : Bukkit.getOnlinePlayers()) {
+                if (teams.teamOf(p.getUniqueId()) == team) say(p, "Ahi no se puede traer la carreta.", NamedTextColor.RED);
+            }
+            return;
+        }
         Cart cart = teamCart(team);
         if (cart == null) {
             cart = new Cart();
@@ -658,7 +756,15 @@ public class CartManager implements Listener {
                         NamedTextColor.GREEN);
                 return true;
             }
+            if (first.equals("pos") || first.equals("zona")) {
+                zoneCommand(player, args);
+                return true;
+            }
             String sub = args.length == 1 ? first : "";
+            if ((sub.equals("grande") || sub.equals("chica")) && forbidden(player.getLocation())) {
+                say(player, "Esta es una zona sin carretas.", NamedTextColor.RED);
+                return true;
+            }
             if (sub.equals("grande") || sub.equals("chica")) {
                 Cart cart = new Cart();
                 cart.kind = Kind.valueOf(sub.toUpperCase(Locale.ROOT));
@@ -700,7 +806,7 @@ public class CartManager implements Listener {
 
         @Override
         public List<String> tabComplete(CommandSender sender, String alias, String[] args) {
-            if (args.length == 1) return List.of("pedir", "grande", "chica", "quitar", "boton");
+            if (args.length == 1) return List.of("pedir", "grande", "chica", "quitar", "boton", "pos", "zona");
             return args.length == 2 && args[0].equalsIgnoreCase("boton") ? List.of("1", "2", "3", "4") : List.of();
         }
     }
