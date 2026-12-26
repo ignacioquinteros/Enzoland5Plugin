@@ -78,6 +78,12 @@ public class CombatManager implements Listener {
 
     /** Acciones de combate que manda el cliente. */
     public void handleAction(Player player, String action, String targetUuid) {
+        if (action.equals("parry_tap")) { // cada pulsacion de R, tenga o no cooldown la animacion
+            long[] taps = parryTaps.computeIfAbsent(player.getUniqueId(), k -> new long[]{-100, -100});
+            taps[0] = taps[1];
+            taps[1] = Bukkit.getCurrentTick();
+            return;
+        }
         if (action.equals("shield_down")) { // se procesa siempre, aunque este en el aire o en un dialogo
             lowerShield(player);
             return;
@@ -247,6 +253,29 @@ public class CombatManager implements Listener {
 
         parryWindowUntilTick.put(playerId, currentTick + PARRY_WINDOW_TICKS);
         parryMovementLockUntilTick.put(playerId, currentTick + PARRY_MOVEMENT_LOCK_TICKS);
+    }
+
+    private final Map<UUID, long[]> parryTaps = new HashMap<>(); // {anteultimo, ultimo} toque de R
+
+    /** Toco R hace como mucho esta cantidad de ticks. */
+    boolean tappedWithin(Player player, int ticks) {
+        long[] taps = parryTaps.get(player.getUniqueId());
+        return taps != null && Bukkit.getCurrentTick() - taps[1] <= ticks;
+    }
+
+    /** Dos toques seguidos de R (interrumpe los ataques de doble aro azul). */
+    boolean doubleTapped(Player player) {
+        long[] taps = parryTaps.get(player.getUniqueId());
+        return taps != null && taps[1] - taps[0] <= 9 && Bukkit.getCurrentTick() - taps[0] <= 14;
+    }
+
+    boolean isBlocking(Player player) {
+        return shielding.contains(player.getUniqueId());
+    }
+
+    void breakGuard(Player player) {
+        lowerShield(player);
+        player.getWorld().playSound(player.getLocation(), Sound.ITEM_SHIELD_BREAK, 1f, 1f);
     }
 
     /** Lo usan los enemigos para saber si su golpe fue bloqueado con parry. */

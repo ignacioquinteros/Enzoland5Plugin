@@ -3,7 +3,6 @@ package org.enzoland5.enzoland5Plugin;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.format.NamedTextColor;
 import org.bukkit.Bukkit;
-import org.bukkit.Color;
 import org.bukkit.GameMode;
 import org.bukkit.Location;
 import org.bukkit.NamespacedKey;
@@ -36,42 +35,55 @@ import java.util.*;
 public class CanidManager implements Listener {
 
     private static final String CHANNEL = "enzoland5:canids";
-    private static final double HEALTH = 40;          // provisorio: los niveles todavia son solo visuales
+    private static final double HEALTH = 60;          // provisorio: los niveles todavia son solo visuales
     private static final double SIGHT = 18;
     private static final double MAX_POSTURE = 100;
-    private static final double POSTURE_PER_HIT = 22;
+    private static final double POSTURE_PER_HIT = 16;
+    private static final double POSTURE_PER_PARRY = 45;
     private static final double STUNNED_DAMAGE = 1.5; // dano extra mientras esta aturdido
     private static final int STUN_TICKS = 60;
 
-    /** Duracion total y momentos (en ticks) de cada ataque; coinciden con las animaciones. */
+    /** Que respuesta pide cada ataque (igual que los aros de God of War Ragnarok). */
+    private enum Ring { NONE, GOLD, RED, BLUE }
+
+    /** Duracion y momentos de impacto en ticks; coinciden con las animaciones y con ParryHud. */
     private enum Attack {
-        CLAW("attack_claw", 20, 5.0, true, 9, 14),
-        POUNCE("attack_pounce", 25, 8.0, true, 16),
-        FRENZY("attack_frenzy", 30, 10.0, false, 17);
+        CLAW("attack_claw", 26, 4.0, Ring.NONE, 10, 17),   // se bloquea o se hace parry
+        LUNGE("attack_lunge", 27, 7.0, Ring.GOLD, 16),     // solo parry; bloquear rompe la guardia
+        HEAVY("attack_heavy", 34, 10.0, Ring.RED, 20),     // solo esquive
+        HOWL("attack_howl", 36, 9.0, Ring.BLUE, 24);       // dos toques de R lo interrumpen
 
         final String animation;
         final int duration;
         final double damage;
-        final boolean parryable;
+        final Ring ring;
         final int[] hits;
 
-        Attack(String animation, int duration, double damage, boolean parryable, int... hits) {
+        Attack(String animation, int duration, double damage, Ring ring, int... hits) {
             this.animation = animation;
             this.duration = duration;
             this.damage = damage;
-            this.parryable = parryable;
+            this.ring = ring;
             this.hits = hits;
         }
     }
 
+    private enum State { WATCH, ATTACK, REACT, STUN } // REACT = esquivando o rebotado por un parry
+
     private static class Canid {
         Husk body;
         int level;
+        State state = State.WATCH;
         Attack attack;
-        int tick;                 // avance del ataque o del aturdimiento
-        boolean stunned, landed;
-        int cooldown = 20;
+        int tick;              // avance del estado actual
+        int cooldown = 40;     // espera antes de atacar
+        int dodgeCooldown;
+        int side = 1;          // hacia donde esta rodeando
+        int sideTicks;
+        double radius = 4.5;   // distancia a la que rodea
         double posture;
+        Vector lunge = new Vector();
+        UUID target;
         String animation = "idle";
     }
 
@@ -147,52 +159,95 @@ public class CanidManager implements Listener {
 
     private void think(Canid canid) {
         Husk body = canid.body;
-        canid.posture = Math.max(0, canid.posture - 0.25);
-        if (canid.stunned) {
-            body.getPathfinder().stopPathfinding();
+        canid.tick++;
+        canid.posture = Math.max(0, canid.posture - 0.2);
+        if (canid.dodgeCooldown > 0) canid.dodgeCooldown--;
+
+        if (canid.state == State.STUN) {
             if (ticks % 4 == 0) {
                 body.getWorld().spawnParticle(Particle.CRIT, body.getLocation().add(0, 1.9, 0), 3, 0.3, 0.1, 0.3, 0);
             }
-            if (++canid.tick >= STUN_TICKS) {
-                canid.stunned = false;
+            if (canid.tick >= STUN_TICKS) {
                 canid.posture = 0;
-                canid.cooldown = 10;
-                canid.animation = "idle";
+                watch(canid, 20);
             }
+            return;
+        }
+        if (canid.state == State.REACT) {
+            if (canid.tick >= 16) watch(canid, 12);
             return;
         }
 
         Player target = target(canid);
-        if (canid.attack != null) {
+        if (canid.state == State.ATTACK) {
             attackTick(canid, target);
             return;
         }
         if (target == null) {
+            canid.target = null;
             canid.animation = "idle";
             body.getPathfinder().stopPathfinding();
             return;
         }
+        canid.target = target.getUniqueId();
+        stalk(canid, target);
+    }
 
-        double distance = target.getLocation().distance(body.getLocation());
+    private void watch(Canid canid, int wait) {
+        canid.state = State.WATCH;
+        canid.attack = null;
+        canid.tick = 0;
+        canid.cooldown = Math.max(canid.cooldown, wait);
+        canid.animation = "idle";
+    }
+
+    /** Se acerca, te rodea despacio, a veces se planta a mirarte, y de a uno eligen cuando atacar. */
+    private void stalk(Canid canid, Player target) {
+        Husk body = canid.body;
+        Vector to = target.getLocation().toVector().subtract(body.getLocation().toVector()).setY(0);
+        double distance = to.length();
         if (canid.cooldown > 0) canid.cooldown--;
-        if (canid.cooldown == 0) {
-            Attack attack = null;
-            if (distance <= 2.8) attack = random.nextInt(4) == 0 ? Attack.FRENZY : Attack.CLAW;
-            else if (distance >= 4 && distance <= 8 && body.isOnGround()) attack = Attack.POUNCE;
+
+        if (distance > 9) {
+            body.getPathfinder().moveTo(target, distance > 13 ? 1.5 : 0.8);
+            canid.animation = distance > 13 ? "run" : "walk";
+            return;
+        }
+        body.getPathfinder().stopPathfinding();
+        face(body, target);
+
+        boolean busy = canids.values().stream() // otro ya lo esta atacando: esperan su turno
+                .anyMatch(o -> o != canid && o.state == State.ATTACK && target.getUniqueId().equals(o.target));
+        if (canid.cooldown == 0 && !busy && body.isOnGround()) {
+            Attack attack = choose(distance);
             if (attack != null) {
                 start(canid, attack, target);
                 return;
             }
+            canid.radius = 2.4; // quiere atacar y esta lejos: se acerca
         }
-        if (distance > 2.2) {
-            boolean running = distance > 6;
-            body.getPathfinder().moveTo(target, running ? 1.6 : 1.15);
-            canid.animation = running ? "run" : "walk";
-        } else {
-            body.getPathfinder().stopPathfinding();
-            face(body, target);
-            canid.animation = "idle";
+
+        if (--canid.sideTicks <= 0) {
+            canid.sideTicks = 25 + random.nextInt(45);
+            int roll = random.nextInt(10);
+            canid.side = roll < 4 ? 1 : roll < 8 ? -1 : 0; // 0 = quieto, observando
+            canid.radius = 3.5 + random.nextDouble() * 2.5;
         }
+        Vector forward = distance < 0.01 ? new Vector(0, 0, 1) : to.clone().multiply(1 / distance);
+        Vector right = new Vector(-forward.getZ(), 0, forward.getX());
+        double approach = Math.max(-0.07, Math.min(0.09, (distance - canid.radius) * 0.08));
+        Vector velocity = right.multiply(0.075 * canid.side).add(forward.multiply(approach));
+        body.setVelocity(velocity.setY(body.getVelocity().getY()));
+
+        if (canid.side != 0) canid.animation = canid.side > 0 ? "strafe_right" : "strafe_left";
+        else canid.animation = Math.abs(approach) > 0.035 ? "walk" : "idle";
+    }
+
+    private Attack choose(double distance) {
+        int roll = random.nextInt(100);
+        if (distance <= 3.2) return roll < 60 ? Attack.CLAW : roll < 85 ? Attack.HEAVY : Attack.HOWL;
+        if (distance <= 8) return roll < 45 ? Attack.LUNGE : roll < 60 ? Attack.HOWL : null;
+        return null;
     }
 
     private void face(Husk body, Player target) {
@@ -202,89 +257,140 @@ public class CanidManager implements Listener {
         body.setBodyYaw(yaw);
     }
 
-    /** El aviso: destello dorado = se puede hacer parry; rojo = hay que esquivar. */
     private void start(Canid canid, Attack attack, Player target) {
+        canid.state = State.ATTACK;
         canid.attack = attack;
         canid.tick = 0;
-        canid.landed = false;
+        canid.lunge = new Vector();
         canid.animation = attack.animation;
-        canid.body.getPathfinder().stopPathfinding();
         face(canid.body, target);
-
-        Color color = attack.parryable ? Color.fromRGB(0xFFD23F) : Color.fromRGB(0xFF1E1E);
-        Location head = canid.body.getLocation().add(0, 2.35, 0);
-        canid.body.getWorld().spawnParticle(Particle.DUST, head, 25, 0.18, 0.18, 0.18, 0,
-                new Particle.DustOptions(color, 1.8f));
-        canid.body.getWorld().playSound(head,
-                attack.parryable ? Sound.BLOCK_NOTE_BLOCK_CHIME : Sound.ENTITY_WOLF_GROWL,
-                2f, attack.parryable ? 1.6f : 0.5f);
+        Location at = canid.body.getLocation();
+        switch (attack.ring) {
+            case GOLD -> at.getWorld().playSound(at, Sound.BLOCK_BELL_USE, 1.2f, 1.6f);
+            case RED -> at.getWorld().playSound(at, Sound.ENTITY_WARDEN_ATTACK_IMPACT, 1.4f, 0.6f);
+            case BLUE -> at.getWorld().playSound(at, Sound.ENTITY_WOLF_GROWL, 2f, 0.5f);
+            default -> at.getWorld().playSound(at, Sound.ENTITY_WOLF_GROWL, 1f, 0.9f);
+        }
     }
 
     private void attackTick(Canid canid, Player target) {
         Husk body = canid.body;
         Attack attack = canid.attack;
-        canid.tick++;
 
-        if (attack == Attack.POUNCE && canid.tick == 9 && target != null) {
-            face(body, target);
-            Vector leap = target.getLocation().toVector().subtract(body.getLocation().toVector()).setY(0);
-            double distance = leap.length();
-            if (distance > 0.1) body.setVelocity(leap.normalize().multiply(Math.min(1.25, distance * 0.17)).setY(0.45));
+        int next = -1;
+        for (int hit : attack.hits) {
+            if (hit >= canid.tick) {
+                next = hit;
+                break;
+            }
         }
-        // El salto pega al tocar al jugador en el aire o al caer
-        if (attack == Attack.POUNCE && canid.tick > 9 && canid.tick <= attack.hits[0] && !canid.landed) {
-            canid.landed = strike(canid, attack, 2.0);
+        // Te persigue hasta 3 ticks antes del golpe: caminar para atras no alcanza, hay que
+        // esquivar al costado (cuando ya fijo la direccion) o hacer parry
+        if (next >= 0 && target != null) {
+            if (next - canid.tick > 3) {
+                face(body, target);
+                Vector to = target.getLocation().toVector().subtract(body.getLocation().toVector()).setY(0);
+                double gap = to.length() - 1.6;
+                canid.lunge = gap > 0.05
+                        ? to.normalize().multiply(Math.min(0.65, gap / Math.max(1, next - canid.tick - 3)))
+                        : new Vector();
+            }
+            body.setVelocity(canid.lunge.clone().setY(body.getVelocity().getY()));
         }
-        if (attack != Attack.POUNCE) {
-            for (int hit : attack.hits) {
-                if (canid.tick == hit && !canid.stunned) {
-                    strike(canid, attack, attack == Attack.FRENZY ? 3.4 : 3.0);
+        if (attack == Attack.LUNGE && canid.tick == 11) body.setVelocity(canid.lunge.clone().setY(0.42));
+
+        // El aullido se corta apenas alguien cercano toca R dos veces
+        if (attack.ring == Ring.BLUE && canid.tick <= attack.hits[0]) {
+            for (Player p : body.getWorld().getPlayers()) {
+                if (p.getLocation().distanceSquared(body.getLocation()) < 36 && combat.doubleTapped(p)) {
+                    parried(canid, p, true);
+                    return;
                 }
             }
         }
-        if (canid.attack != null && canid.tick >= attack.duration) {
-            canid.attack = null;
-            canid.cooldown = 14 + random.nextInt(16);
-            canid.animation = "idle";
+        for (int hit : attack.hits) {
+            if (canid.tick == hit && canid.state == State.ATTACK) strike(canid, attack);
+        }
+        if (canid.state == State.ATTACK && canid.tick >= attack.duration) {
+            canid.cooldown = 30 + random.nextInt(50); // despues de atacar vuelve a medirte
+            canid.sideTicks = 0;
+            watch(canid, 0);
         }
     }
 
-    /** Golpea a los jugadores que esten adelante. Devuelve true si alcanzo a alguien. */
-    private boolean strike(Canid canid, Attack attack, double range) {
+    private void strike(Canid canid, Attack attack) {
         Husk body = canid.body;
         Vector facing = body.getLocation().getDirection().setY(0).normalize();
-        boolean reached = false;
         body.getWorld().playSound(body.getLocation(), Sound.ENTITY_PLAYER_ATTACK_SWEEP, 1.2f, 0.7f);
         for (Player p : body.getWorld().getPlayers()) {
             if (p.getGameMode() == GameMode.CREATIVE || p.getGameMode() == GameMode.SPECTATOR) continue;
             Vector to = p.getLocation().toVector().subtract(body.getLocation().toVector());
-            if (to.lengthSquared() > range * range) continue;
+            if (to.lengthSquared() > 3.2 * 3.2) continue;
             Vector flat = to.clone().setY(0);
-            if (flat.lengthSquared() > 0.5 && flat.normalize().dot(facing) < 0.3) continue;
-            reached = true;
+            if (flat.lengthSquared() > 0.5 && flat.normalize().dot(facing) < 0.35) continue;
 
-            if (attack.parryable) {
-                boolean parried = combat.isParrying(p);
-                p.damage(attack.damage, body); // el parry y el escudo actuan sobre este dano
-                if (parried) {
-                    stun(canid);
-                    return true;
-                }
-            } else {
-                p.damage(attack.damage);       // sin atacante: ni parry ni escudo, solo el dash
-                p.setVelocity(facing.clone().multiply(0.6).setY(0.35));
+            boolean front = p.getLocation().getDirection().setY(0).dot(facing) < 0;
+            boolean blocking = combat.isBlocking(p) && front;
+            boolean parry = front && combat.tappedWithin(p, 7);
+
+            if ((attack.ring == Ring.NONE || attack.ring == Ring.GOLD) && parry) {
+                parried(canid, p, false);
+                return;
             }
+            if (attack.ring == Ring.NONE && blocking) {
+                p.getWorld().playSound(p.getLocation(), Sound.ITEM_SHIELD_BLOCK, 1f, 1f);
+                p.setVelocity(facing.clone().multiply(0.35).setY(0.1));
+                continue;
+            }
+            if (blocking && attack.ring == Ring.GOLD) combat.breakGuard(p);
+            double before = p.getHealth();
+            p.damage(attack.damage); // sin atacante: lo unico que lo evita es el dash
+            if (p.getHealth() < before) p.setVelocity(facing.clone().multiply(0.6).setY(0.3));
         }
-        return reached;
+    }
+
+    /** Parry logrado (o aullido interrumpido): destello, rebote y dano de postura. */
+    private void parried(Canid canid, Player player, boolean interrupt) {
+        Location spot = player.getEyeLocation().add(player.getLocation().getDirection().multiply(0.8));
+        player.getWorld().spawnParticle(Particle.END_ROD, spot, 25, 0.1, 0.1, 0.1, 0.25);
+        player.getWorld().spawnParticle(Particle.CRIT, spot, 30, 0.2, 0.2, 0.2, 0.6);
+        player.getWorld().playSound(spot, Sound.BLOCK_ANVIL_LAND, 0.7f, 1.8f);
+        player.getWorld().playSound(spot, Sound.ITEM_SHIELD_BLOCK, 1.3f, 0.8f);
+
+        canid.posture += interrupt ? MAX_POSTURE : POSTURE_PER_PARRY;
+        Vector away = canid.body.getLocation().toVector().subtract(player.getLocation().toVector()).setY(0);
+        if (away.lengthSquared() > 0.01) canid.body.setVelocity(away.normalize().multiply(0.45).setY(0.2));
+        if (canid.posture >= MAX_POSTURE) {
+            stun(canid);
+        } else {
+            canid.state = State.REACT;
+            canid.tick = 0;
+            canid.cooldown = 30;
+            canid.animation = "recoil";
+            broadcast();
+        }
     }
 
     private void stun(Canid canid) {
-        canid.attack = null;
-        canid.stunned = true;
+        canid.state = State.STUN;
         canid.tick = 0;
         canid.animation = "stun";
-        canid.body.setVelocity(new Vector(0, 0, 0));
+        canid.body.getPathfinder().stopPathfinding();
         canid.body.getWorld().playSound(canid.body.getLocation(), Sound.ITEM_SHIELD_BREAK, 1f, 0.8f);
+        broadcast();
+    }
+
+    /** Salto hacia atras o al costado para sacarse de encima un golpe. */
+    private void dodge(Canid canid, Player from) {
+        canid.state = State.REACT;
+        canid.tick = 0;
+        canid.dodgeCooldown = 60;
+        canid.cooldown = 15; // suele contraatacar enseguida
+        canid.animation = "dodge";
+        canid.body.getPathfinder().stopPathfinding();
+        Vector away = canid.body.getLocation().toVector().subtract(from.getLocation().toVector()).setY(0).normalize();
+        Vector side = new Vector(-away.getZ(), 0, away.getX()).multiply(random.nextBoolean() ? 0.55 : -0.55);
+        canid.body.setVelocity(away.multiply(0.45).add(side).setY(0.3));
         broadcast();
     }
 
@@ -293,11 +399,16 @@ public class CanidManager implements Listener {
     public void onHurt(EntityDamageEvent event) {
         Canid canid = canids.get(event.getEntity().getUniqueId());
         if (canid == null) return;
-        boolean byPlayer = event instanceof EntityDamageByEntityEvent;
-        if (canid.stunned) {
+        Player attacker = event instanceof EntityDamageByEntityEvent hit && hit.getDamager() instanceof Player p ? p : null;
+        if (canid.state == State.STUN) {
             event.setDamage(event.getDamage() * STUNNED_DAMAGE);
-        } else if (byPlayer) {
-            canid.posture += POSTURE_PER_HIT; // postura rota = aturdido
+        } else if (attacker != null) {
+            if (canid.state == State.WATCH && canid.dodgeCooldown == 0 && random.nextInt(100) < 35) {
+                event.setCancelled(true); // lo esquiva
+                dodge(canid, attacker);
+                return;
+            }
+            canid.posture += POSTURE_PER_HIT;
             if (canid.posture >= MAX_POSTURE) stun(canid);
         }
         canid.body.getWorld().playSound(canid.body.getLocation(), Sound.ENTITY_WOLF_HURT, 1f, 0.6f);
